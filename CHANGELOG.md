@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-11-28
+
 ### Added
 - Proxmox VE hypervisor provider (`vm.provider: "proxmox"` in `iac/vm-spec.yaml` and `--provider {auto,proxmox,virtualbox}` CLI flag) alongside Oracle VirtualBox.
 - Strict Proxmox non-overwrite protection (`proxmox_find_existing_vm()` and `proxmox.protect_existing: true`):
