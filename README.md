@@ -149,6 +149,7 @@ gitlab/
 ./gitlab_vm.py ssh                        # Open interactive SSH session into the VM
 ./gitlab_vm.py stop                       # Gracefully shut down the VM via ACPI power button
 ./gitlab_vm.py start                      # Start the VM in headless mode
+./gitlab_vm.py backup                     # Create a GitLab application backup (--snapshot for VM snapshot)
 ./gitlab_vm.py destroy                    # Power off and delete the VM and all attached media
 ```
 

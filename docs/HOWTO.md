@@ -327,5 +327,7 @@ sudo cat /etc/gitlab/initial_root_password
 ./gitlab_vm.py start
 
 # Completely power off and delete the VM and its VDI/ISO media (keeps cached Ubuntu .img)
+./gitlab_vm.py backup --snapshot --list
+./gitlab_vm.py backup --download
 ./gitlab_vm.py destroy
 ```

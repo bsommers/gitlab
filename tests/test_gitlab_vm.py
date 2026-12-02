@@ -676,7 +676,72 @@ class TestOnboardingAndVirtualBoxLifecycle(unittest.TestCase):
                 self.assertEqual(gitlab_vm.main(["-c", str(vbox_spec_file), "-q", "provision"]), 0)
                 self.assertEqual(gitlab_vm.main(["-c", str(vbox_spec_file), "--dry-run", "-q", "start"]), 0)
                 self.assertEqual(gitlab_vm.main(["-c", str(vbox_spec_file), "--dry-run", "-q", "stop"]), 0)
+                self.assertEqual(gitlab_vm.main(["-c", str(vbox_spec_file), "--dry-run", "-q", "backup"]), 0)
+                self.assertEqual(gitlab_vm.main(["-c", str(vbox_spec_file), "--dry-run", "-q", "backup", "--snapshot"]), 0)
                 self.assertEqual(gitlab_vm.main(["-c", str(vbox_spec_file), "--dry-run", "-q", "destroy"]), 0)
+
+    def test_backup_gitlab_snapshots_and_ssh_backups(self) -> None:
+        runner = gitlab_vm.Runner(dry_run=False, quiet=True)
+        pve_spec = gitlab_vm._simple_yaml_parse(gitlab_vm.STARTER_SPEC_YAML)
+
+        # 1. Proxmox VM snapshot create & list
+        with mock.patch.object(
+            gitlab_vm, "proxmox_find_existing_vm", return_value={"vmid": 112, "name": "gitlab-server", "status": "running"}
+        ), mock.patch.object(
+            gitlab_vm, "proxmox_api_request", return_value="UPID:pve:0001:snap"
+        ) as mock_api, mock.patch.object(gitlab_vm, "proxmox_wait_task") as mock_wait:
+            gitlab_vm.backup_gitlab(runner, pve_spec, snapshot=True, name="pre-upgrade", provider="proxmox")
+            mock_api.assert_called_once()
+            self.assertEqual(mock_api.call_args[0][1], "nodes/pve/qemu/112/snapshot")
+            self.assertEqual(mock_api.call_args[1]["data"]["snapname"], "pre-upgrade")
+            mock_wait.assert_called_once()
+
+        with redirect_stdout(io.StringIO()) as out, mock.patch.object(
+            gitlab_vm, "proxmox_find_existing_vm", return_value={"vmid": 112, "name": "gitlab-server", "status": "running"}
+        ), mock.patch.object(
+            gitlab_vm,
+            "proxmox_api_request",
+            return_value=[{"name": "current"}, {"name": "pre-upgrade", "description": "manual"}],
+        ):
+            gitlab_vm.backup_gitlab(runner, pve_spec, snapshot=True, list_only=True, provider="proxmox")
+            self.assertIn("pre-upgrade (manual)", out.getvalue())
+
+        # 2. VirtualBox snapshot create
+        vbox_spec = gitlab_vm._simple_yaml_parse(
+            gitlab_vm.STARTER_SPEC_YAML.replace('provider: "proxmox"', 'provider: "virtualbox"')
+        )
+        with mock.patch.object(gitlab_vm, "get_vm_state", return_value="running"), mock.patch.object(
+            runner, "run"
+        ) as mock_run:
+            gitlab_vm.backup_gitlab(runner, vbox_spec, snapshot=True, name="vbox-snap", provider="virtualbox")
+            cmd = mock_run.call_args[0][0]
+            self.assertEqual(cmd[:5], ["VBoxManage", "snapshot", "gitlab-server", "take", "vbox-snap"])
+            self.assertIn("--live", cmd)
+
+        # 3. Omnibus SSH backup + download
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(gitlab_vm, "STATE_DIR", Path(tmp)), mock.patch.object(
+                gitlab_vm, "get_ssh_connection_params", return_value=("192.168.1.250", 22, "ubuntu", Path("/tmp/k"))
+            ), mock.patch.object(runner, "run") as mock_run, mock.patch(
+                "subprocess.run",
+                return_value=mock.Mock(returncode=0, stdout="/var/opt/gitlab/backups/123_gitlab_backup.tar\n"),
+            ):
+                gitlab_vm.backup_gitlab(
+                    runner, pve_spec, download=True, skip_artifacts=True, provider="proxmox"
+                )
+                ran_cmds = [" ".join(c[0][0]) for c in mock_run.call_args_list]
+                self.assertTrue(any("STRATEGY=copy SKIP=artifacts gitlab-backup create" in c for c in ran_cmds))
+                self.assertTrue(any(c.startswith("scp ") for c in ran_cmds))
+
+        # 4. Docker backup --list
+        docker_spec = gitlab_vm._simple_yaml_parse(
+            gitlab_vm.STARTER_SPEC_YAML.replace('install_method: "omnibus"', 'install_method: "docker"')
+        )
+        with redirect_stdout(io.StringIO()), mock.patch.object(
+            gitlab_vm, "get_ssh_connection_params", return_value=("192.168.1.250", 22, "ubuntu", Path("/tmp/k"))
+        ), mock.patch.object(runner, "run") as mock_run:
+            gitlab_vm.backup_gitlab(runner, docker_spec, list_only=True, provider="proxmox")
+            self.assertIn("/opt/gitlab/data/backups", " ".join(mock_run.call_args[0][0]))
 
 
 if __name__ == "__main__":

@@ -123,11 +123,12 @@ gitlab:
 
 WORKFLOW_EPILOG = """Workflow quickstart:
   1. ./gitlab_vm.py init            Initialize starter iac/vm-spec.yaml config
-  2. ./gitlab_vm.py doctor          Verify VirtualBox, qemu-img, and host tools
-  3. ./gitlab_vm.py --dry-run up    Preview all VBoxManage & provisioning commands
+  2. ./gitlab_vm.py doctor          Verify Proxmox/VirtualBox, qemu-img, and host tools
+  3. ./gitlab_vm.py --dry-run up    Preview all VM & provisioning commands
   4. ./gitlab_vm.py up              Create VM, install GitLab CE, and show URL
   5. ./gitlab_vm.py url             Display GitLab connection URL and credentials
-  6. ./gitlab_vm.py guide           Show full lifecycle workflow & examples
+  6. ./gitlab_vm.py backup          Create a GitLab application backup or VM snapshot
+  7. ./gitlab_vm.py guide           Show full lifecycle workflow & examples
 """
 
 
@@ -1352,6 +1353,175 @@ def provision_gitlab(
 
 
 # ---------------------------------------------------------------------------
+# Backup & Snapshot Operations
+# ---------------------------------------------------------------------------
+def _ssh_base_args(host: str, port: int, user: str, key_path: Path) -> List[str]:
+    return [
+        "ssh",
+        "-i",
+        str(key_path),
+        "-p",
+        str(port),
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        f"{user}@{host}",
+    ]
+
+
+def backup_gitlab(
+    runner: Runner,
+    spec: Dict[str, Any],
+    *,
+    snapshot: bool = False,
+    name: Optional[str] = None,
+    download: bool = False,
+    skip_artifacts: bool = False,
+    list_only: bool = False,
+    provider: Optional[str] = None,
+) -> None:
+    """Create or list GitLab application backups (SSH) or hypervisor VM snapshots."""
+    active_provider = resolve_provider(spec, provider)
+    vm_name = str(spec.get("vm", {}).get("name", "gitlab-server"))
+    timestamp = time.strftime("%Y%m%d-%H%M%S")
+    snap_name = name or f"gitlab-backup-{timestamp}"
+
+    if snapshot:
+        if active_provider == "proxmox":
+            pve_cfg = spec.get("proxmox", {})
+            node = str(pve_cfg.get("node", "pve"))
+            existing = proxmox_find_existing_vm(spec)
+            vmid = existing["vmid"] if existing else int(pve_cfg.get("vmid", 112))
+            if list_only:
+                if runner.dry_run:
+                    runner.info(f"[dry-run] GET /nodes/{node}/qemu/{vmid}/snapshot")
+                    return
+                snaps = proxmox_api_request(spec, f"nodes/{node}/qemu/{vmid}/snapshot") or []
+                print(f"\nProxmox snapshots for '{vm_name}' (VMID {vmid} on node '{node}'):")
+                for s in snaps:
+                    sname = s.get("name", "")
+                    if sname == "current":
+                        continue
+                    desc = s.get("description", "")
+                    print(f"  - {sname}" + (f" ({desc})" if desc else ""))
+                return
+
+            if runner.dry_run:
+                runner.info(f"[dry-run] POST /nodes/{node}/qemu/{vmid}/snapshot (snapname={snap_name})")
+                return
+            runner.info(f"Creating Proxmox VM snapshot '{snap_name}' for '{vm_name}' (VMID {vmid})...")
+            upid = proxmox_api_request(
+                spec,
+                f"nodes/{node}/qemu/{vmid}/snapshot",
+                method="POST",
+                data={
+                    "snapname": snap_name,
+                    "description": f"Created by gitlab_vm.py backup --snapshot at {timestamp}",
+                },
+            )
+            if isinstance(upid, str) and upid.startswith("UPID:"):
+                proxmox_wait_task(spec, node, upid)
+            runner.success(f"Proxmox snapshot '{snap_name}' created for VMID {vmid}.")
+            return
+
+        # VirtualBox snapshot
+        if list_only:
+            runner.run(["VBoxManage", "snapshot", vm_name, "list"], check=False)
+            return
+        cmd = [
+            "VBoxManage",
+            "snapshot",
+            vm_name,
+            "take",
+            snap_name,
+            "--description",
+            f"Created by gitlab_vm.py backup --snapshot at {timestamp}",
+        ]
+        if not runner.dry_run and get_vm_state(vm_name) == "running":
+            cmd.append("--live")
+        runner.info(f"Creating VirtualBox snapshot '{snap_name}' for '{vm_name}'...")
+        runner.run(cmd)
+        runner.success(f"VirtualBox snapshot '{snap_name}' created.")
+        return
+
+    # Application-level GitLab backup over SSH
+    host, port, user, key_path = get_ssh_connection_params(spec, provider=active_provider)
+    install_method = str(spec.get("gitlab", {}).get("install_method", "omnibus"))
+    remote_backup_dir = "/opt/gitlab/data/backups" if install_method == "docker" else "/var/opt/gitlab/backups"
+    ssh_base = _ssh_base_args(host, port, user, key_path)
+
+    if list_only:
+        runner.info(f"Listing remote backups in {remote_backup_dir} on {user}@{host}:{port}...")
+        runner.run(ssh_base + [f"sudo ls -lh {shlex.quote(remote_backup_dir)}/*_gitlab_backup.tar 2>/dev/null || echo 'No remote backups found.'"])
+        local_root = STATE_DIR / "backups"
+        if local_root.exists():
+            archives = sorted(local_root.glob("*/*_gitlab_backup.tar"))
+            print(f"\nLocal downloaded backups in {local_root}:")
+            if archives:
+                for p in archives:
+                    print(f"  - {p}")
+            else:
+                print("  (none)")
+        return
+
+    backup_env = "STRATEGY=copy"
+    if skip_artifacts:
+        backup_env += " SKIP=artifacts"
+
+    if install_method == "docker":
+        remote_cmd = f"sudo docker exec gitlab gitlab-backup create {backup_env}"
+        config_files = ["/opt/gitlab/config/gitlab-secrets.json", "/opt/gitlab/config/gitlab.rb"]
+    else:
+        remote_cmd = f"sudo {backup_env} gitlab-backup create"
+        config_files = ["/etc/gitlab/gitlab-secrets.json", "/etc/gitlab/gitlab.rb"]
+
+    runner.info(f"Running GitLab ({install_method}) backup inside '{vm_name}' ({user}@{host}:{port})...")
+    runner.run(ssh_base + [remote_cmd])
+    runner.success("GitLab application backup created inside VM.")
+
+    if download:
+        local_dir = STATE_DIR / "backups" / timestamp
+        if runner.dry_run:
+            runner.info(f"[dry-run] Would copy latest backup archive and config files to {local_dir}")
+            return
+        local_dir.mkdir(parents=True, exist_ok=True)
+        find_latest = f"sudo ls -1t {shlex.quote(remote_backup_dir)}/*_gitlab_backup.tar | head -n 1"
+        res = subprocess.run(ssh_base + [find_latest], capture_output=True, text=True, check=False)
+        latest_remote = res.stdout.strip()
+        if not latest_remote:
+            raise RuntimeError(f"Backup completed but no *_gitlab_backup.tar found in {remote_backup_dir}")
+        runner.info(f"Downloading {latest_remote} and GitLab config secrets to {local_dir}...")
+        # Stage readable copies in /tmp/gitlab-backup-export so non-root SSH user can scp them
+        stage_dir = f"/tmp/gitlab-backup-export-{timestamp}"
+        stage_files = " ".join(shlex.quote(f) for f in [latest_remote, *config_files])
+        stage_cmd = (
+            f"sudo mkdir -p {shlex.quote(stage_dir)} && "
+            f"for f in {stage_files}; do [ -f \"$f\" ] && sudo cp \"$f\" {shlex.quote(stage_dir)}/; done && "
+            f"sudo chown -R {shlex.quote(user)}:{shlex.quote(user)} {shlex.quote(stage_dir)}"
+        )
+        runner.run(ssh_base + [stage_cmd])
+        try:
+            scp_cmd = [
+                "scp",
+                "-i",
+                str(key_path),
+                "-P",
+                str(port),
+                "-o",
+                "StrictHostKeyChecking=no",
+                "-o",
+                "UserKnownHostsFile=/dev/null",
+                f"{user}@{host}:{stage_dir}/*",
+                str(local_dir) + "/",
+            ]
+            runner.run(scp_cmd)
+        finally:
+            runner.run(ssh_base + [f"rm -rf {shlex.quote(stage_dir)}"], check=False)
+        runner.success(f"Backup archive and config saved to {local_dir}")
+
+
+# ---------------------------------------------------------------------------
 # Connection URL Discovery & Health Check
 # ---------------------------------------------------------------------------
 def discover_connection_details(
@@ -1597,6 +1767,33 @@ def build_parser() -> argparse.ArgumentParser:
     # start / stop / destroy
     sub.add_parser("start", help="Start the Linux VM in headless mode")
     sub.add_parser("stop", help="Gracefully shut down the Linux VM")
+    p_backup = sub.add_parser("backup", help="Create or list GitLab application backups or VM snapshots")
+    p_backup.add_argument(
+        "--snapshot",
+        action="store_true",
+        help="Create or list hypervisor VM snapshots instead of running gitlab-backup inside the VM",
+    )
+    p_backup.add_argument(
+        "--name",
+        default=None,
+        help="Custom snapshot name when using --snapshot (default: gitlab-backup-YYYYMMDD-HHMMSS)",
+    )
+    p_backup.add_argument(
+        "--download",
+        action="store_true",
+        help="Download the latest GitLab backup tarball and config secrets into .state/backups/",
+    )
+    p_backup.add_argument(
+        "--skip-artifacts",
+        action="store_true",
+        help="Pass SKIP=artifacts to gitlab-backup create for faster DB/repo-only backups",
+    )
+    p_backup.add_argument(
+        "--list",
+        dest="list_only",
+        action="store_true",
+        help="List existing GitLab backups or hypervisor snapshots without creating a new one",
+    )
     p_destroy = sub.add_parser("destroy", help="Power off and delete the VM (refuses if proxmox.protect_existing=true)")
     p_destroy.add_argument(
         "--force",
@@ -1738,6 +1935,26 @@ def main(argv: Optional[List[str]] = None) -> int:
                 [("./gitlab_vm.py start", "restart the VM in headless mode")],
                 quiet=args.quiet,
             )
+        elif args.command == "backup":
+            backup_gitlab(
+                runner,
+                spec,
+                snapshot=args.snapshot,
+                name=args.name,
+                download=args.download,
+                skip_artifacts=args.skip_artifacts,
+                list_only=args.list_only,
+                provider=active_provider,
+            )
+            if not args.list_only:
+                print_next_steps(
+                    "",
+                    [
+                        ("./gitlab_vm.py backup --list", "list available GitLab backups"),
+                        ("./gitlab_vm.py backup --snapshot --list", "list hypervisor VM snapshots"),
+                    ],
+                    quiet=args.quiet,
+                )
         elif args.command == "destroy":
             if active_provider == "proxmox":
                 pve_cfg = spec.get("proxmox", {})

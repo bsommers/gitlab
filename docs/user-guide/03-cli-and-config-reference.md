@@ -18,7 +18,7 @@
 ```text
 usage: gitlab_vm.py [-h] [--version] [-c CONFIG] [--provider {auto,proxmox,virtualbox}]
                     [--dry-run] [-v] [-q]
-                    {init,doctor,guide,up,create-vm,provision,url,status,info,ssh,start,stop,destroy} ...
+                    {init,doctor,guide,up,create-vm,provision,url,status,info,ssh,start,stop,backup,destroy} ...
 ```
 
 ### Global Flags
@@ -47,6 +47,7 @@ usage: gitlab_vm.py [-h] [--version] [-c CONFIG] [--provider {auto,proxmox,virtu
 | `ssh` | — | Open an interactive SSH session into the Linux VM |
 | `start` | — | Start an existing Proxmox VE or VirtualBox VM in headless mode |
 | `stop` | — | Send an ACPI power button shutdown signal to the VM |
+| `backup` | `--snapshot`, `--name`, `--download`, `--skip-artifacts`, `--list` | Create or list GitLab application backups (`gitlab-backup create`) or hypervisor VM snapshots |
 | `destroy` | `--force` | Power off and delete the VM (refuses if `proxmox.protect_existing: true` unless `--force` is passed) |
 
 ---

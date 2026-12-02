@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `gitlab_vm.py backup` subcommand supporting both in-guest GitLab application backups (`gitlab-backup create`, `--skip-artifacts`, `--download` to `.state/backups/`, `--list`) and hypervisor VM snapshots (`--snapshot`, `--name`, `--list`) on Proxmox VE and VirtualBox.
+
 ## [v0.3.0] - 2026-11-28
 
 ### Added

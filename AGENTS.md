@@ -6,7 +6,7 @@
 
 ## Key Entry Points & Files
 
-- `gitlab_vm.py` — Primary Python 3 CLI orchestrator (`init`, `doctor`, `guide`, `up`, `create-vm`, `provision`, `url`, `ssh`, `start`, `stop`, `destroy`, with `--provider {auto,proxmox,virtualbox}`).
+- `gitlab_vm.py` — Primary Python 3 CLI orchestrator (`init`, `doctor`, `guide`, `up`, `create-vm`, `provision`, `url`, `ssh`, `start`, `stop`, `backup`, `destroy`, with `--provider {auto,proxmox,virtualbox}`).
 - `iac/vm-spec.yaml` — Declarative single source of truth for VM hardware, Proxmox VE / VirtualBox settings, NAT/Bridged networking, SSH auth, and GitLab Omnibus/Docker settings.
 - `iac/cloud-init/` — `NoCloud` seed ISO templates (`meta-data.yaml.tmpl`, `user-data.yaml.tmpl`).
 - `iac/ansible/` — Idempotent Ansible configuration (`ansible.cfg`, `inventory.ini.tmpl`, `playbook.yml`).
