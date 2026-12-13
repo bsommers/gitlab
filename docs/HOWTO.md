@@ -100,7 +100,7 @@ sudo ./scripts/install.sh --global
 ./gitlab_vm.py url --json
 ```
 
-Open `http://localhost:8080/users/sign_in` in your browser and sign in with username `root` and password `GitLabRoot!2026` (or the password configured in `iac/vm-spec.yaml`).
+Open `http://localhost:8080/users/sign_in` in your browser and sign in with username `root` and the password configured via `GITLAB_INITIAL_ROOT_PASSWORD` / `iac/vm-spec.yaml` (or retrieve the auto-generated password inside the VM with `sudo cat /etc/gitlab/initial_root_password`).
 
 ---
 

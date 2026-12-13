@@ -57,10 +57,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "${VM_PROVIDER}" == "proxmox" ]]; then
+  export VM_NAME VM_CPUS VM_MEMORY_MB VM_DISK_GB
   if [[ "${DRY_RUN}" == "true" ]]; then
-    exec "${ROOT_DIR}/gitlab_vm.py" --provider proxmox --dry-run create-vm
+    exec python3 "${ROOT_DIR}/gitlab_vm.py" --provider proxmox --dry-run create-vm
   else
-    exec "${ROOT_DIR}/gitlab_vm.py" --provider proxmox create-vm
+    exec python3 "${ROOT_DIR}/gitlab_vm.py" --provider proxmox create-vm
   fi
 fi
 

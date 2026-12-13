@@ -114,7 +114,7 @@ gitlab:
   external_protocol: "http"
   external_port: 8080
   ssh_port: 2222
-  initial_root_password: "GitLabRoot!2026"
+  initial_root_password: ""
   tune_for_vm: true
   puma_workers: 2
   sidekiq_concurrency: 10
@@ -165,11 +165,25 @@ def load_yaml_file(path: Path) -> Dict[str, Any]:
     return _simple_yaml_parse(text)
 
 
+def _strip_yaml_comment(raw_line: str) -> str:
+    in_single = False
+    in_double = False
+    for idx, ch in enumerate(raw_line):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or raw_line[idx - 1].isspace():
+                return raw_line[:idx]
+    return raw_line
+
+
 def _simple_yaml_parse(text: str) -> Dict[str, Any]:
     root: Dict[str, Any] = {}
     stack: List[Tuple[int, Dict[str, Any]]] = [(-1, root)]
     for raw_line in text.splitlines():
-        line = raw_line.split("#", 1)[0].rstrip()
+        line = _strip_yaml_comment(raw_line).rstrip()
         if not line.strip():
             continue
         indent = len(line) - len(line.lstrip(" "))
@@ -601,6 +615,57 @@ def build_cidata_iso(runner: Runner, cidata_dir: Path, output_iso: Path) -> None
 # ---------------------------------------------------------------------------
 # Provider, Proxmox VE REST API, & Non-Overwrite Protection
 # ---------------------------------------------------------------------------
+def apply_env_overrides(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """Override spec fields with non-empty environment variables."""
+    if not isinstance(spec.get("proxmox"), dict):
+        spec["proxmox"] = {}
+    if not isinstance(spec.get("vm"), dict):
+        spec["vm"] = {}
+    pve = spec["proxmox"]
+    vm_cfg = spec["vm"]
+    overrides: List[Tuple[str, Dict[str, Any], str, Any]] = [
+        ("PROXMOX_API_URL", pve, "api_url", str),
+        ("PROXMOX_NODE", pve, "node", str),
+        ("PROXMOX_VMID", pve, "vmid", int),
+        ("PROXMOX_TEMPLATE_VMID", pve, "template_vmid", int),
+        ("PROXMOX_STORAGE", pve, "storage", str),
+        ("PROXMOX_BRIDGE", pve, "bridge", str),
+        ("PROXMOX_SSH_HOST", pve, "ssh_host", str),
+        ("PROXMOX_SSH_PORT", pve, "ssh_port", int),
+        ("VM_NAME", vm_cfg, "name", str),
+        ("VM_CPUS", vm_cfg, "cpus", int),
+        ("VM_MEMORY_MB", vm_cfg, "memory_mb", int),
+        ("VM_DISK_GB", vm_cfg, "disk_size_gb", int),
+    ]
+    for env_var, section, key, caster in overrides:
+        val = os.environ.get(env_var, "").strip()
+        if val:
+            section[key] = caster(val)
+    return spec
+
+
+def _resolve_root_password(gitlab_cfg: Dict[str, Any]) -> str:
+    env_pw = os.environ.get("GITLAB_INITIAL_ROOT_PASSWORD", "")
+    if env_pw:
+        return env_pw
+    raw_pw = gitlab_cfg.get("initial_root_password", "")
+    if raw_pw is None or isinstance(raw_pw, dict):
+        return ""
+    return str(raw_pw)
+
+
+def _vm_ssh_opts(dry_run: bool = False) -> List[str]:
+    known_hosts = STATE_DIR / "ssh" / "known_hosts"
+    if not dry_run:
+        known_hosts.parent.mkdir(parents=True, exist_ok=True)
+    return [
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        f"UserKnownHostsFile={known_hosts}",
+    ]
+
+
 def get_proxmox_token(spec: Dict[str, Any]) -> str:
     pve_cfg = spec.get("proxmox", {})
     env_var = str(pve_cfg.get("api_token_env", "PROXMOX_API_TOKEN"))
@@ -1214,10 +1279,7 @@ def wait_for_ssh(runner: Runner, host: str, port: int, user: str, key_path: Path
         str(key_path),
         "-p",
         str(port),
-        "-o",
-        "StrictHostKeyChecking=no",
-        "-o",
-        "UserKnownHostsFile=/dev/null",
+        *_vm_ssh_opts(runner.dry_run),
         "-o",
         "ConnectTimeout=5",
         "-o",
@@ -1255,7 +1317,7 @@ def provision_gitlab(
             ext_host = host
     ext_port = int(gitlab_cfg.get("external_port", 8080))
     ssh_port = port if active_provider == "proxmox" else int(gitlab_cfg.get("ssh_port", port))
-    root_pw = str(gitlab_cfg.get("initial_root_password", "GitLabRoot!2026"))
+    root_pw = _resolve_root_password(gitlab_cfg)
     puma_workers = int(gitlab_cfg.get("puma_workers", 2))
     sidekiq_concurrency = int(gitlab_cfg.get("sidekiq_concurrency", 10))
     prometheus_enable = bool(gitlab_cfg.get("prometheus_monitoring_enable", False))
@@ -1314,10 +1376,7 @@ def provision_gitlab(
             str(key_path),
             "-P",
             str(port),
-            "-o",
-            "StrictHostKeyChecking=no",
-            "-o",
-            "UserKnownHostsFile=/dev/null",
+            *_vm_ssh_opts(runner.dry_run),
             str(install_script),
             f"{user}@{host}:{remote_script}",
         ]
@@ -1328,10 +1387,7 @@ def provision_gitlab(
             str(key_path),
             "-p",
             str(port),
-            "-o",
-            "StrictHostKeyChecking=no",
-            "-o",
-            "UserKnownHostsFile=/dev/null",
+            *_vm_ssh_opts(runner.dry_run),
             f"{user}@{host}",
             (
                 f"sudo env "
@@ -1355,17 +1411,16 @@ def provision_gitlab(
 # ---------------------------------------------------------------------------
 # Backup & Snapshot Operations
 # ---------------------------------------------------------------------------
-def _ssh_base_args(host: str, port: int, user: str, key_path: Path) -> List[str]:
+def _ssh_base_args(
+    host: str, port: int, user: str, key_path: Path, *, dry_run: bool = False
+) -> List[str]:
     return [
         "ssh",
         "-i",
         str(key_path),
         "-p",
         str(port),
-        "-o",
-        "StrictHostKeyChecking=no",
-        "-o",
-        "UserKnownHostsFile=/dev/null",
+        *_vm_ssh_opts(dry_run),
         f"{user}@{host}",
     ]
 
@@ -1449,7 +1504,7 @@ def backup_gitlab(
     host, port, user, key_path = get_ssh_connection_params(spec, provider=active_provider)
     install_method = str(spec.get("gitlab", {}).get("install_method", "omnibus"))
     remote_backup_dir = "/opt/gitlab/data/backups" if install_method == "docker" else "/var/opt/gitlab/backups"
-    ssh_base = _ssh_base_args(host, port, user, key_path)
+    ssh_base = _ssh_base_args(host, port, user, key_path, dry_run=runner.dry_run)
 
     if list_only:
         runner.info(f"Listing remote backups in {remote_backup_dir} on {user}@{host}:{port}...")
@@ -1508,10 +1563,7 @@ def backup_gitlab(
                 str(key_path),
                 "-P",
                 str(port),
-                "-o",
-                "StrictHostKeyChecking=no",
-                "-o",
-                "UserKnownHostsFile=/dev/null",
+                *_vm_ssh_opts(runner.dry_run),
                 f"{user}@{host}:{stage_dir}/*",
                 str(local_dir) + "/",
             ]
@@ -1536,7 +1588,7 @@ def discover_connection_details(
     ext_host = str(gitlab_cfg.get("external_host", "localhost"))
     ext_port = int(gitlab_cfg.get("external_port", 8080))
     ssh_port = int(gitlab_cfg.get("ssh_port", 2222))
-    root_pw = str(gitlab_cfg.get("initial_root_password", "GitLabRoot!2026"))
+    root_pw = _resolve_root_password(gitlab_cfg)
 
     pve_node: Optional[str] = None
     pve_vmid: Optional[int] = None
@@ -1657,7 +1709,8 @@ def show_connection_url(
     print(f"  Git SSH Clone    : {details['gitlab_git_ssh_url']}")
     print("-" * 68)
     print(f"  Admin Username   : {details['username']}")
-    print(f"  Initial Password : {details['initial_root_password']}")
+    initial_pw = details["initial_root_password"] or "<auto-generated: sudo cat /etc/gitlab/initial_root_password>"
+    print(f"  Initial Password : {initial_pw}")
     print(f"  Retrieve in VM   : sudo cat /etc/gitlab/initial_root_password")
     print("-" * 68)
     print(f"  VM SSH Access    : {details['vm_ssh_command']}")
@@ -1828,7 +1881,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         return 1
 
-    spec = load_yaml_file(args.config)
+    spec = apply_env_overrides(load_yaml_file(args.config))
     runner = Runner(dry_run=args.dry_run, verbose=args.verbose, quiet=args.quiet)
     vm_name = str(spec.get("vm", {}).get("name", "gitlab-server"))
     active_provider = resolve_provider(spec, args.provider)
@@ -1891,10 +1944,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 str(key_path),
                 "-p",
                 str(port),
-                "-o",
-                "StrictHostKeyChecking=no",
-                "-o",
-                "UserKnownHostsFile=/dev/null",
+                *_vm_ssh_opts(runner.dry_run),
                 f"{user}@{host}",
             ]
             if runner.dry_run:

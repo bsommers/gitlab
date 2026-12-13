@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # scripts/install-gitlab.sh
-# Install and configure GitLab Server inside the VirtualBox Linux VM.
+# Install and configure GitLab Server inside a Linux VM (VirtualBox or Proxmox VE).
 # Can be executed from the host (connects via SSH) or inside the VM (--local).
 # ==============================================================================
 set -euo pipefail
@@ -16,7 +16,7 @@ GITLAB_EDITION="${GITLAB_EDITION:-gitlab-ce}"
 GITLAB_EXTERNAL_PORT="${GITLAB_EXTERNAL_PORT:-8080}"
 GITLAB_EXTERNAL_URL="${GITLAB_EXTERNAL_URL:-http://localhost:${GITLAB_EXTERNAL_PORT}}"
 GITLAB_SSH_PORT="${GITLAB_SSH_PORT:-2222}"
-GITLAB_INITIAL_ROOT_PASSWORD="${GITLAB_INITIAL_ROOT_PASSWORD:-GitLabRoot!2026}"
+GITLAB_INITIAL_ROOT_PASSWORD="${GITLAB_INITIAL_ROOT_PASSWORD:-}"
 GITLAB_PUMA_WORKERS="${GITLAB_PUMA_WORKERS:-2}"
 GITLAB_SIDEKIQ_CONCURRENCY="${GITLAB_SIDEKIQ_CONCURRENCY:-10}"
 GITLAB_PROMETHEUS_ENABLE="${GITLAB_PROMETHEUS_ENABLE:-false}"
@@ -31,7 +31,7 @@ usage() {
   cat <<EOF
 Usage: $(basename "$0") [OPTIONS]
 
-Install and configure GitLab CE inside the VirtualBox Linux VM.
+Install and configure GitLab CE inside a Linux VM (VirtualBox or Proxmox VE).
 
 Options:
   --local                  Run directly inside the target Linux VM
@@ -39,7 +39,7 @@ Options:
   --external-url <url>     GitLab external URL (default: ${GITLAB_EXTERNAL_URL})
   --port <port>            GitLab HTTP listen port (default: ${GITLAB_EXTERNAL_PORT})
   --ssh-port <port>        Host SSH port for VM connection (default: ${SSH_PORT})
-  --root-password <pw>     Initial root password (default: ${GITLAB_INITIAL_ROOT_PASSWORD})
+  --root-password <pw>     Initial root password (default: auto-generated if empty)
   --dry-run                Print commands without executing
   -h, --help               Show this help message
 EOF
@@ -74,24 +74,33 @@ install_gitlab_local() {
       curl -fsSL "https://packages.gitlab.com/install/repositories/gitlab/${GITLAB_EDITION}/script.deb.sh" | bash
     fi
 
-    echo "[INFO] Installing ${GITLAB_EDITION} Omnibus package..."
-    EXTERNAL_URL="${GITLAB_EXTERNAL_URL}" \
-    GITLAB_ROOT_PASSWORD="${GITLAB_INITIAL_ROOT_PASSWORD}" \
-      apt-get install -y "${GITLAB_EDITION}"
-
-    echo "[INFO] Tuning /etc/gitlab/gitlab.rb for VirtualBox VM..."
+    echo "[INFO] Tuning /etc/gitlab/gitlab.rb for VM..."
+    mkdir -p /etc/gitlab
+    touch /etc/gitlab/gitlab.rb
     sed -i "/# BEGIN GITLAB VM IAC/,/# END GITLAB VM IAC/d" /etc/gitlab/gitlab.rb
-    cat >> /etc/gitlab/gitlab.rb <<EOF
-# BEGIN GITLAB VM IAC
-external_url '${GITLAB_EXTERNAL_URL}'
-nginx['listen_port'] = ${GITLAB_EXTERNAL_PORT}
-nginx['listen_https'] = false
-gitlab_rails['gitlab_shell_ssh_port'] = ${GITLAB_SSH_PORT}
-puma['worker_processes'] = ${GITLAB_PUMA_WORKERS}
-sidekiq['concurrency'] = ${GITLAB_SIDEKIQ_CONCURRENCY}
-prometheus_monitoring['enable'] = ${GITLAB_PROMETHEUS_ENABLE}
-# END GITLAB VM IAC
-EOF
+    {
+      echo "# BEGIN GITLAB VM IAC"
+      echo "external_url '${GITLAB_EXTERNAL_URL}'"
+      echo "nginx['listen_port'] = ${GITLAB_EXTERNAL_PORT}"
+      echo "nginx['listen_https'] = false"
+      echo "gitlab_rails['gitlab_shell_ssh_port'] = ${GITLAB_SSH_PORT}"
+      if [[ -n "${GITLAB_INITIAL_ROOT_PASSWORD}" ]]; then
+        echo "gitlab_rails['initial_root_password'] = '${GITLAB_INITIAL_ROOT_PASSWORD}'"
+      fi
+      echo "puma['worker_processes'] = ${GITLAB_PUMA_WORKERS}"
+      echo "puma['port'] = 8081"
+      echo "sidekiq['concurrency'] = ${GITLAB_SIDEKIQ_CONCURRENCY}"
+      echo "prometheus_monitoring['enable'] = ${GITLAB_PROMETHEUS_ENABLE}"
+      echo "# END GITLAB VM IAC"
+    } >> /etc/gitlab/gitlab.rb
+
+    echo "[INFO] Installing ${GITLAB_EDITION} Omnibus package..."
+    install_env=(EXTERNAL_URL="${GITLAB_EXTERNAL_URL}")
+    if [[ -n "${GITLAB_INITIAL_ROOT_PASSWORD}" ]]; then
+      install_env+=(GITLAB_ROOT_PASSWORD="${GITLAB_INITIAL_ROOT_PASSWORD}")
+    fi
+    env "${install_env[@]}" dpkg --configure -a || true
+    env "${install_env[@]}" apt-get install -y "${GITLAB_EDITION}"
 
     echo "[INFO] Running gitlab-ctl reconfigure..."
     gitlab-ctl reconfigure
@@ -102,7 +111,8 @@ EOF
     systemctl enable --now docker
     mkdir -p /opt/gitlab/{config,logs,data}
 
-    cat > /opt/gitlab/docker-compose.yml <<EOF
+    {
+      cat <<EOF
 services:
   gitlab:
     image: gitlab/${GITLAB_EDITION}:latest
@@ -115,7 +125,11 @@ services:
         nginx['listen_port'] = ${GITLAB_EXTERNAL_PORT}
         nginx['listen_https'] = false
         gitlab_rails['gitlab_shell_ssh_port'] = ${GITLAB_SSH_PORT}
-        gitlab_rails['initial_root_password'] = '${GITLAB_INITIAL_ROOT_PASSWORD}'
+EOF
+      if [[ -n "${GITLAB_INITIAL_ROOT_PASSWORD}" ]]; then
+        echo "        gitlab_rails['initial_root_password'] = '${GITLAB_INITIAL_ROOT_PASSWORD}'"
+      fi
+      cat <<EOF
         puma['worker_processes'] = ${GITLAB_PUMA_WORKERS}
         sidekiq['concurrency'] = ${GITLAB_SIDEKIQ_CONCURRENCY}
         prometheus_monitoring['enable'] = ${GITLAB_PROMETHEUS_ENABLE}
@@ -128,6 +142,7 @@ services:
       - /opt/gitlab/data:/var/opt/gitlab
     shm_size: '256m'
 EOF
+    } > /opt/gitlab/docker-compose.yml
     (cd /opt/gitlab && docker compose up -d)
   else
     echo "Error: Unsupported GITLAB_INSTALL_METHOD '${GITLAB_INSTALL_METHOD}'" >&2
@@ -162,10 +177,14 @@ if [[ "${DRY_RUN}" == "true" ]]; then
   exit 0
 fi
 
+KNOWN_HOSTS_FILE="${STATE_DIR}/ssh/known_hosts"
+mkdir -p "$(dirname "${KNOWN_HOSTS_FILE}")"
+SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=${KNOWN_HOSTS_FILE}")
+
 echo "[INFO] Waiting for VM SSH on ${SSH_USER}@${SSH_HOST}:${SSH_PORT} ..."
 for _ in $(seq 1 60); do
   if ssh -i "${SSH_KEY_PATH}" -p "${SSH_PORT}" \
-       -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+       "${SSH_OPTS[@]}" \
        -o ConnectTimeout=5 -o BatchMode=yes \
        "${SSH_USER}@${SSH_HOST}" "echo ready" >/dev/null 2>&1; then
     break
@@ -175,11 +194,11 @@ done
 
 echo "[INFO] Uploading and executing GitLab installer inside VM..."
 scp -i "${SSH_KEY_PATH}" -P "${SSH_PORT}" \
-  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+  "${SSH_OPTS[@]}" \
   "${BASH_SOURCE[0]}" "${SSH_USER}@${SSH_HOST}:/tmp/install-gitlab.sh"
 
 ssh -i "${SSH_KEY_PATH}" -p "${SSH_PORT}" \
-  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+  "${SSH_OPTS[@]}" \
   "${SSH_USER}@${SSH_HOST}" \
   "sudo env \
     GITLAB_INSTALL_METHOD='${GITLAB_INSTALL_METHOD}' \

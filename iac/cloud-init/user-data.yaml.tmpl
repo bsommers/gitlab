@@ -18,6 +18,7 @@ packages:
   - curl
   - ca-certificates
   - openssh-server
+  - qemu-guest-agent
   - apt-transport-https
   - gnupg
   - lsb-release
@@ -39,6 +40,9 @@ write_files:
       kernel.shmall = 4194304
 
 runcmd:
+  - hostnamectl set-hostname ${HOSTNAME}
+  - networkctl reconfigure eth0 || systemctl restart systemd-networkd || true
   - sysctl --system
+  - systemctl enable --now qemu-guest-agent || true
   - systemctl enable --now ssh
   - touch /var/lib/cloud/instance/vbox-ready

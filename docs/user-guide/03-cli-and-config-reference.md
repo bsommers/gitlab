@@ -95,7 +95,7 @@ Usage: install.sh [scope] [options]
 | `--external-url <url>` | `http://localhost:8080` | External URL configured in `/etc/gitlab/gitlab.rb` |
 | `--port <port>` | `8080` | GitLab HTTP listen port (`nginx['listen_port']`) |
 | `--ssh-port <port>` | `2222` | Host SSH port forwarded to VM port `22` |
-| `--root-password <pw>` | `GitLabRoot!2026` | Initial `root` password (must be at least 8 characters) |
+| `--root-password <pw>` | `""` (auto-generated) | Optional initial `root` password (>= 8 chars, no `gitlab`/`root`) |
 | `--dry-run` | `false` | Print commands without executing |
 | `-h, --help` | — | Show help message |
 
@@ -147,7 +147,7 @@ Usage: install.sh [scope] [options]
 | `gitlab.external_protocol` | `string` | `"http"` | Protocol in `external_url` (`http` or `https`) |
 | `gitlab.external_port` | `int` | `8080` | Port in `external_url` and `nginx['listen_port']` |
 | `gitlab.ssh_port` | `int` | `2222` | Port set in `gitlab_rails['gitlab_shell_ssh_port']` |
-| `gitlab.initial_root_password` | `string` | `"GitLabRoot!2026"` | Initial password for `root` user |
+| `gitlab.initial_root_password` | `string` | `""` | Optional initial `root` password; if empty, auto-generated in `/etc/gitlab/initial_root_password` |
 | `gitlab.tune_for_vm` | `bool` | `true` | Enable single-VM memory tuning |
 | `gitlab.puma_workers` | `int` | `2` | `puma['worker_processes']` in `/etc/gitlab/gitlab.rb` |
 | `gitlab.sidekiq_concurrency` | `int` | `10` | `sidekiq['concurrency']` in `/etc/gitlab/gitlab.rb` |
@@ -175,7 +175,7 @@ Usage: install.sh [scope] [options]
 | `GITLAB_INSTALL_METHOD` | `scripts/install-gitlab.sh` | `omnibus` | `omnibus` or `docker` |
 | `GITLAB_EDITION` | `scripts/install-gitlab.sh` | `gitlab-ce` | `gitlab-ce` or `gitlab-ee` |
 | `GITLAB_EXTERNAL_URL` | `scripts/install-gitlab.sh` | `http://localhost:8080` | GitLab `external_url` |
-| `GITLAB_INITIAL_ROOT_PASSWORD` | `scripts/install-gitlab.sh` | `GitLabRoot!2026` | Initial `root` password |
+| `GITLAB_INITIAL_ROOT_PASSWORD` | `gitlab_vm.py`, `scripts/install-gitlab.sh`, Ansible | `""` | Optional initial `root` password (auto-generated if empty) |
 | `DRY_RUN` | `scripts/*.sh` | `false` | Set to `true` to preview commands without executing |
 
 ---

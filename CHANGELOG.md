@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `gitlab_vm.py backup` subcommand supporting both in-guest GitLab application backups (`gitlab-backup create`, `--skip-artifacts`, `--download` to `.state/backups/`, `--list`) and hypervisor VM snapshots (`--snapshot`, `--name`, `--list`) on Proxmox VE and VirtualBox.
+- Environment-variable overrides (`apply_env_overrides()`) for `PROXMOX_*` and `VM_*` settings in `gitlab_vm.py`, plus `qemu-guest-agent` installation and network/hostname sync in `iac/cloud-init/user-data.yaml.tmpl`.
+
+### Changed
+- Hardened GitLab Omnibus provisioning (`iac/ansible/playbook.yml` and `scripts/install-gitlab.sh`): set `puma['port'] = 8081` to avoid port 8080 collision with Nginx, pre-seed `/etc/gitlab/gitlab.rb` before APT installation, recover interrupted `dpkg` state, and default `initial_root_password` to `""` (auto-generated in `/etc/gitlab/initial_root_password` or supplied via `GITLAB_INITIAL_ROOT_PASSWORD`).
+- Hardened VM SSH/SCP host-key verification to `StrictHostKeyChecking=accept-new` persisted under `.state/ssh/known_hosts` (`_vm_ssh_opts()` in `gitlab_vm.py` and `scripts/install-gitlab.sh`).
+- Fixed `_simple_yaml_parse()` via `_strip_yaml_comment()` so `#` inside single- or double-quoted values is preserved.
 
 ## [v0.3.0] - 2026-11-28
 

@@ -23,7 +23,7 @@ cd gitlab
 ./gitlab_vm.py up
 ```
 
-Visit `http://localhost:8080` — you will see the GitLab sign-in screen. Log in with username `root` and the initial password configured in [`iac/vm-spec.yaml`](iac/vm-spec.yaml) (default: `GitLabRoot!2026`).
+Visit `http://localhost:8080` — you will see the GitLab sign-in screen. Log in with username `root` and the initial password set via `GITLAB_INITIAL_ROOT_PASSWORD` / [`iac/vm-spec.yaml`](iac/vm-spec.yaml), or retrieve the auto-generated password inside the VM via `sudo cat /etc/gitlab/initial_root_password`.
 
 ---
 
